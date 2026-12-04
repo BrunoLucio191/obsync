@@ -79,7 +79,7 @@ export class SyncBaseStore {
 				indexedPath === path || indexedPath.startsWith(`${path}/`),
 		);
 		if (!removedPaths.length) return;
-		const removedEntries = removedPaths.map((p) => index[p]!);
+		const removedEntries = removedPaths.map((p) => index[p]);
 		for (const p of removedPaths) {
 			delete index[p];
 		}

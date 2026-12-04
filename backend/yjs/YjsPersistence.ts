@@ -3,7 +3,8 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import * as Y from "yjs";
 import type { YjsCollaborationServer } from "../yjs/YjsCollaborationServer.ts";
-
+import { FileManager } from "../Server/FileManager.ts";
+import { applyTextDiff } from "./applyTextDiff.ts";
 const BINARY_STATE_EXTENSION = ".yjs-state";
 const BINARY_HYDRATION_ORIGIN = Symbol("binary-state-hydration");
 const MARKDOWN_HYDRATION_ORIGIN = Symbol("markdown-bootstrap");
@@ -32,27 +33,29 @@ export class YjsPersistence {
   readonly #collaborationServer: YjsCollaborationServer;
   readonly #documentStates = new WeakMap<Y.Doc, DocumentWriteState>();
   readonly #pendingWriting = new Set();
-  public constructor(
-    vaultPath: string,
-    statePath: string,
-    collaborationServer: YjsCollaborationServer,
-  ) {
+  readonly #fileManager = new FileManager();
+
+  public constructor(vaultPath: string, statePath: string, collaborationServer: YjsCollaborationServer) {
     this.#vaultRoot = path.resolve(vaultPath);
     this.#stateRoot = path.resolve(statePath);
     this.#collaborationServer = collaborationServer;
   }
 
-  /** Decode the file name, reads the binary state , apply the binary update and
+  /** Decode the docName into the filePath, reads the binary state , apply the binary update and
    * bind the Y.doc to the state inside a map
    * @param ydoc - the ydoc document that is shared between users
-   * @param docPath - docName is the path
+   * @param docName - the room name: the file path, URL-encoded
    */
-  public async bindState(docPath: string, ydoc: Y.Doc): Promise<void> {
-    const filePath = this.#decodeDocumentPath(docPath);
+  public async bindState(docName: string, ydoc: Y.Doc): Promise<void> {
+    const filePath = this.#decodeDocumentPath(docName);
     const binaryState = await this.#readBinaryState(filePath);
+
+    const contentAfterChange = await this.#fileManager.getFileContentAsString(filePath);
 
     if (binaryState) {
       Y.applyUpdate(ydoc, binaryState, BINARY_HYDRATION_ORIGIN);
+      const ytext = ydoc.getText("codemirror");
+      applyTextDiff(ytext, contentAfterChange, () => this.updateState(filePath, ydoc));
     } else {
       await this.#bootstrapFromMarkdown(filePath, ydoc);
     }
@@ -87,8 +90,16 @@ export class YjsPersistence {
     }
   }
 
-  public async writeState(docPath: string, ydoc: Y.Doc): Promise<void> {
-    const state = this.#getOrCreateState(docPath, ydoc);
+  public async updateState(filePath: string, ydoc: Y.Doc): Promise<void> {
+    try {
+      await this.#writeBinaryState(filePath, Y.encodeStateAsUpdate(ydoc));
+    } catch (error) {
+      console.log(error);
+    }
+  }
+
+  public async writeState(docName: string, ydoc: Y.Doc): Promise<void> {
+    const state = this.#getOrCreateState(docName, ydoc);
     state.dirty = true;
 
     await this.#flush(state);
@@ -112,22 +123,14 @@ export class YjsPersistence {
     const folderStatePath = this.#resolveStateDirectoryPath(normalized);
 
     await Promise.all([...this.#pendingWriting])
-      .catch((error: unknown) =>
-        console.error("[Yjs] a file writing Failed", error),
-      )
+      .catch((error: unknown) => console.error("[Yjs] a file writing Failed", error))
       .then(async () => {
-        await Promise.all([
-          fsPromises.rm(fileStatePath, { force: true }),
-          fsPromises.rm(folderStatePath, { recursive: true, force: true }),
-        ]);
+        await Promise.all([fsPromises.rm(fileStatePath, { force: true }), fsPromises.rm(folderStatePath, { recursive: true, force: true })]);
       });
   }
 
   /** Keeps the collaboration history across a vault rename. */
-  public async renameStatePath(
-    oldPath: string,
-    newPath: string,
-  ): Promise<void> {
+  public async renameStatePath(oldPath: string, newPath: string): Promise<void> {
     const normalizedOld = this.#normalizeRelativePath(oldPath);
     const normalizedNew = this.#normalizeRelativePath(newPath);
 
@@ -137,9 +140,7 @@ export class YjsPersistence {
     const newDirectory = this.#resolveStateDirectoryPath(normalizedNew);
 
     await Promise.all([...this.#pendingWriting])
-      .catch((error: unknown) =>
-        console.error("[Yjs] a file writing Failed", error),
-      )
+      .catch((error: unknown) => console.error("[Yjs] a file writing Failed", error))
       .then(async () => {
         if (await this.#pathExists(oldDirectory)) {
           await fsPromises.mkdir(path.dirname(newDirectory), {
@@ -174,6 +175,7 @@ export class YjsPersistence {
       if (!this.#isMissingFileError(error)) throw error;
     }
   }
+
   /** Reads the file state from a given path, transform that buffer into a Uint8Array
    * @param filePath
    */
@@ -187,11 +189,7 @@ export class YjsPersistence {
       }
 
       //turns the buffer into the Uint8Array with the exact same view
-      const state = new Uint8Array(
-        buffer.buffer,
-        buffer.byteOffset,
-        buffer.byteLength,
-      );
+      const state = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 
       return state;
     } catch (error) {
@@ -200,12 +198,12 @@ export class YjsPersistence {
     }
   }
 
-  #getOrCreateState(docPath: string, ydoc: Y.Doc): DocumentWriteState {
+  #getOrCreateState(docName: string, ydoc: Y.Doc): DocumentWriteState {
     const existing = this.#documentStates.get(ydoc);
     if (existing) return existing;
 
     const state: DocumentWriteState = {
-      filePath: this.#decodeDocumentPath(docPath),
+      filePath: this.#decodeDocumentPath(docName),
       ydoc,
       dirty: false,
       writing: null,
@@ -236,10 +234,7 @@ export class YjsPersistence {
     while (state.dirty) {
       state.dirty = false;
 
-      if (
-        this.#collaborationServer.isDocumentInvalidated(state.ydoc) ||
-        this.#collaborationServer.isPathDeleted(state.filePath)
-      ) {
+      if (this.#collaborationServer.isDocumentInvalidated(state.ydoc) || this.#collaborationServer.isPathDeleted(state.filePath)) {
         return;
       }
 
@@ -258,10 +253,7 @@ export class YjsPersistence {
     }
   }
 
-  async #writeBinaryState(
-    fileName: string,
-    binaryState: Uint8Array,
-  ): Promise<void> {
+  async #writeBinaryState(fileName: string, binaryState: Uint8Array): Promise<void> {
     await this.#atomicWrite(this.#resolveStateFilePath(fileName), binaryState);
   }
 
@@ -274,10 +266,7 @@ export class YjsPersistence {
    * inside the tmp file.
    * @param data - The data that will be written
    */
-  async #atomicWrite(
-    destination: string,
-    data: string | Uint8Array,
-  ): Promise<void> {
+  async #atomicWrite(destination: string, data: string | Uint8Array): Promise<void> {
     await fsPromises.mkdir(path.dirname(destination), { recursive: true });
 
     const temporaryPath = `${destination}.${process.pid}.${randomUUID()}.tmp`;
@@ -286,9 +275,7 @@ export class YjsPersistence {
       await fsPromises.writeFile(temporaryPath, data);
       await fsPromises.rename(temporaryPath, destination);
     } finally {
-      await fsPromises
-        .rm(temporaryPath, { force: true })
-        .catch((): undefined => undefined);
+      await fsPromises.rm(temporaryPath, { force: true }).catch((): undefined => undefined);
     }
   }
 
@@ -297,10 +284,7 @@ export class YjsPersistence {
   }
 
   #resolveStateFilePath(relativePath: string): string {
-    return this.#resolveInsideRoot(
-      this.#stateRoot,
-      `${relativePath}${BINARY_STATE_EXTENSION}`,
-    );
+    return this.#resolveInsideRoot(this.#stateRoot, `${relativePath}${BINARY_STATE_EXTENSION}`);
   }
 
   #resolveStateDirectoryPath(relativePath: string): string {
@@ -341,11 +325,11 @@ export class YjsPersistence {
   }
 
   /**Decodes the document Path that is a URI and calls the normalization for that path*/
-  #decodeDocumentPath(docPath: string): string {
+  #decodeDocumentPath(docName: string): string {
     try {
-      return this.#normalizeRelativePath(decodeURIComponent(docPath));
+      return this.#normalizeRelativePath(decodeURIComponent(docName));
     } catch {
-      throw new Error(`Invalid Yjs document name: ${docPath}`);
+      throw new Error(`Invalid Yjs document name: ${docName}`);
     }
   }
 
@@ -365,10 +349,6 @@ export class YjsPersistence {
    * @param error
    */
   #isMissingFileError(error: unknown): boolean {
-    return (
-      error instanceof Error &&
-      "code" in error &&
-      (error as NodeJS.ErrnoException).code === "ENOENT"
-    );
+    return error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 }

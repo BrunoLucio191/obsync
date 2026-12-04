@@ -42,8 +42,8 @@ export class RemoteVaultChangeService {
 		this.#requestFullSync = requestFullSync;
 	}
 	/** Add changes inside the client queue
-	 *	@param change
-	 * */
+	 *	@param change {@link VaultChange}
+	 */
 	public async apply(change: VaultChange): Promise<void> {
 		/** the oldpath is used as key because is the one that exists on the cliente */
 		const path = change.type === 'rename' ? change.oldPath : change.path;
@@ -58,6 +58,10 @@ export class RemoteVaultChangeService {
 			console.error(t('sync.applyRemoteChangeFailed', { path }), error);
 		}
 	}
+
+	/** receives and applies a change on the local vault
+	 * @param change change object, see {@link VaultChange} for more details
+	 */
 	async #applyChange(change: VaultChange): Promise<void> {
 		const adapter = this.#app.vault.adapter;
 
@@ -78,7 +82,8 @@ export class RemoteVaultChangeService {
 			await this.#writeServerFile(change.path, change.content ?? '');
 			return;
 		}
-
+		//TODO: mute the actual path if that path is the one active right now
+		//modify event from the vault
 		if (change.type === 'modify') {
 			await this.#writeServerFile(change.path, change.content);
 			return;
@@ -110,6 +115,7 @@ export class RemoteVaultChangeService {
 
 		this.#mutedPaths.mute(change.oldPath);
 		this.#mutedPaths.mute(change.newPath);
+
 		if (await adapter.exists(change.oldPath)) {
 			await ensureParentFolder(adapter, this.#mutedPaths, change.newPath);
 			await adapter.rename(change.oldPath, change.newPath);
@@ -136,7 +142,7 @@ export class RemoteVaultChangeService {
 		}
 	}
 
-	/** The user moved what the admin renamed: an unedited copy follows, else the server's version is fetched. */
+	/** If the User moved what the admin renamed: an unedited copy follows, else the server's version is fetched. */
 	async #followServerRename(
 		oldPath: string,
 		newPath: string,

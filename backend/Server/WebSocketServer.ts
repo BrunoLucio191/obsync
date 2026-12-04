@@ -173,6 +173,7 @@ export class WebSocketServer {
       }
     });
 
+    //broadcast changes for all clients
     vaultEvents.on("change", (change: VaultChange) => {
       const message = JSON.stringify(change);
       for (const client of this.wssSystem.clients) {

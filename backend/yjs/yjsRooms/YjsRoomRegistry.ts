@@ -81,7 +81,6 @@ export class YjsRoomRegistry {
     return room;
   }
 
-  /** Re-checks after each await, so a connection arriving mid-flush cancels the teardown. */
   #scheduleCleanup(room: YjsRoom): void {
     if (
       room.connections.size > 0 ||

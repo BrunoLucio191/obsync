@@ -26,6 +26,7 @@ import { SyncBaseStore } from './vault/SyncBaseStore.ts';
 import { ServerVersionMerger } from './vault/ServerVersionMerger.ts';
 
 type StorageConfig = (Partial<ObSyncConfig> & { token?: unknown }) | null;
+
 /** ObSync plugin class*/
 export default class ObSync extends Plugin {
 	public config!: ObSyncConfig;

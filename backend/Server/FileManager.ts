@@ -3,8 +3,7 @@ import { createWriteStream } from "node:fs";
 import path from "node:path";
 import { ZipArchive } from "archiver";
 import { systemPaths } from "../paths.ts";
-import fs from "fs";
-
+import fs from "node:fs";
 /** Every path is validated first, so absolute paths or `..` can't escape the vault. */
 export class FileManager {
   #vaultPath!: string;
@@ -36,10 +35,7 @@ export class FileManager {
     await this.createOrModifyFile(name, fileContent);
   }
 
-  public async createOrModifyFile(
-    filePath: string,
-    content: string | Buffer<ArrayBuffer>,
-  ): Promise<void> {
+  public async createOrModifyFile(filePath: string, content: string | Buffer<ArrayBuffer>): Promise<void> {
     const fullPath = this.#resolveVaultPath(filePath);
     const dirName = path.dirname(fullPath);
 
@@ -59,9 +55,7 @@ export class FileManager {
 
   public async isFolder(folderPath: string): Promise<boolean> {
     try {
-      return (
-        await fsPromises.stat(this.#resolveVaultPath(folderPath))
-      ).isDirectory();
+      return (await fsPromises.stat(this.#resolveVaultPath(folderPath))).isDirectory();
     } catch {
       return false;
     }
@@ -81,10 +75,7 @@ export class FileManager {
    * Already applied when only the destination exists: Obsidian reports each descendant of a moved
    * folder after the folder itself. Not found means the source never reached the vault.
    */
-  public async rename(
-    oldPath: string,
-    newPath: string,
-  ): Promise<"moved" | "already-applied" | "not-found"> {
+  public async rename(oldPath: string, newPath: string): Promise<"moved" | "already-applied" | "not-found"> {
     const fullOld = this.#resolveVaultPath(oldPath);
     const fullNew = this.#resolveVaultPath(newPath);
     if (!fs.existsSync(fullOld)) {
@@ -96,10 +87,7 @@ export class FileManager {
     return "moved";
   }
 
-  public async directoryZiped(
-    zipPath: string,
-    clientId: string,
-  ): Promise<void> {
+  public async directoryZiped(zipPath: string, clientId: string): Promise<void> {
     if (!fs.existsSync(zipPath)) {
       console.error("This is not a valid path");
       return;
@@ -122,5 +110,9 @@ export class FileManager {
 
       archive.finalize();
     });
+  }
+  public async getFileContentAsString(filePath: string): Promise<string> {
+    const text = fsPromises.readFile(filePath, "utf8");
+    return text;
   }
 }
